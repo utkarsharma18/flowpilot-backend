@@ -1,3 +1,13 @@
 spring:
   application:
     name: flowpilot-backend
+  datasource:
+    url: ${FLOWPILOT_DB_URL}
+    username: ${FLOWPILOT_DB_USERNAME}
+    password: ${FLOWPILOT_DB_PASSWORD}
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  jpa:
+    hibernate:
+      ddl-auto: validate
