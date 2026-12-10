@@ -256,3 +256,219 @@ In development, owners can manage grants under `/api/organizations/{organization
 The owner grant is protected. An owner can inspect it through the GET route. Grants apply only to the organization in the URL and take effect on the next permission check.
 
 Organization, membership, team, and profile service methods also require the account ID passed by the caller to match the authenticated JWT subject. Organization services check current database permissions within their transaction, so a matching identity alone cannot grant access.
+
+## Workflow definition schema design
+
+A workflow template belongs to one organization. The template keeps a stable identity across revisions. Each version owns its own graph, so a running workflow can keep using the exact version it started with.
+
+Flyway migration `V10` creates the four tables below. Hibernate maps them in the `workflow` package. The initial node types are `START`, `END`, `TASK`, `APPROVAL`, and `DECISION`.
+
+| Table | Fields and constraints |
+| --- | --- |
+| `workflow_templates` | UUID `id`, `organization_id`, `name`, optional `description` and `category`, `status`, `created_by`, and timestamps. Index `(organization_id, status, updated_at DESC)` for the template list. |
+| `workflow_template_versions` | UUID `id`, `template_id`, positive `version_number`, `status`, `created_at`, optional `published_by` and `published_at`, and `definition_json` for the published snapshot. Enforce unique `(template_id, version_number)` and at most one `DRAFT` version per template. |
+| `workflow_nodes` | UUID `id`, `template_version_id`, `node_key`, `node_type`, `name`, `config_json`, and optional editor coordinates. Enforce unique `(template_version_id, node_key)`. |
+| `workflow_edges` | UUID `id`, `template_version_id`, `edge_key`, `source_node_id`, `target_node_id`, and optional `label` and `condition_json`. Enforce unique `(template_version_id, edge_key)` and use composite foreign keys to ensure both endpoints belong to this version. |
+
+Store graph structure in node and edge rows. Use JSONB for node-specific settings and edge conditions, such as an approval rule or amount threshold. The draft graph is edited through those rows. On publish, generate `definition_json` from the validated graph in the same transaction, so the published snapshot and the graph agree.
+
+Create a template and its first draft together. Allocate version numbers under a lock on the template to prevent concurrent edits from creating competing drafts. Publishing freezes the version, nodes, and edges. To revise it, copy the graph into a new draft with new row IDs and preserve the node and edge keys for continuity. An already-published template remains available while a new draft is edited. Archiving prevents new launches and preserves published versions for existing instances.
+
+Scope every template and graph query through the owning organization. The database enforces references and uniqueness. The publishing service checks workflow rules such as a single start node, valid branches, and reachable end nodes. Drafts can be incomplete while being edited.
+
+### Workflow template API
+
+The development routes under `/api/organizations/{organizationId}/workflow-templates` require a bearer token and `workflow:manage`, granted to owners and admins by migration `V11`.
+
+| Method and suffix | Behavior |
+| --- | --- |
+| `POST` | Creates a template and its first draft. Send `name` and optional `description` and `category`. Returns `201` and a `Location` header. |
+| `GET` | Lists templates using `page` and `size`. |
+| `GET /{templateId}` | Returns template metadata and its `draftVersionId`. |
+| `PATCH /{templateId}` | Updates draft metadata. Omitted or null fields keep their values. Use an empty string to clear the description or category. |
+| `DELETE /{templateId}` | Deletes an unpublished draft template and its graph. Returns `204`. Published or archived templates return `409`. |
+
+### Workflow draft nodes
+
+Use `/{templateId}/nodes` under the workflow template URL. `POST` creates a node in the current draft with required `nodeKey`, `nodeType`, and `name`. The optional fields are `config` (a JSON object), `positionX`, and `positionY`. A node key stays fixed and is unique within its draft. `GET` lists nodes with pagination. Use `GET`, `PATCH`, or `DELETE` at `/{templateId}/nodes/{nodeId}` to read, edit, or remove one node. PATCH keeps omitted or null fields and replaces the entire config when supplied. Delete returns `409` while an edge references the node.
+
+| Node type | Purpose | Supported configuration at this stage |
+| --- | --- | --- |
+| `START` | Entry point. | Use an empty configuration for a basic start. |
+| `PARALLEL_SPLIT` | Starts all outgoing branches. | Set `config.joinNodeKey` to the key of its matching join. |
+| `PARALLEL_JOIN` | Waits for the split's branches before continuing. | Use an empty configuration. |
+| `END` | Stops the workflow. | Use an empty configuration for a basic end. |
+| `TASK` | Work assigned to a person or team. | `instructions`, `dueInHours`, `formSchema`, and `assignee`. |
+| `APPROVAL` | Waits for an approval or rejection. | `instructions`, `dueInHours`, `approver`, and `requireComment`. Model approval and rejection as outgoing edges. |
+| `DECISION` | Selects an outgoing path based on workflow data. | Set `field`, `operator`, and a comparison `value` where the operator requires one. |
+
+Task and approval settings may be incomplete while drafting. When supplied, `instructions` is a string of up to 2,000 characters, `dueInHours` is a whole number from 1 to 8,760, `formSchema` is a JSON object, and `requireComment` is a boolean. An `assignee` or `approver` is an object with `type` (`USER` or `TEAM`) and `id` (UUID). A user must have an active account and membership in the organization. A team must belong to the organization. Invalid settings return `400`. These APIs store definitions for later execution.
+
+### Workflow draft edges
+
+Use `/{templateId}/edges` under the workflow template URL. `POST` requires `edgeKey`, `sourceNodeId`, and `targetNodeId`, with optional `label` and `condition` (a JSON object). The node IDs must both be in the current draft. Edge keys are unique within that draft. `GET` lists edges with pagination. Use `GET`, `PUT`, or `DELETE` at `/{templateId}/edges/{edgeId}` to read, replace, or remove an edge. PUT keeps the key and replaces the endpoints, label, and condition. Omitted optional fields are cleared. Conditions are stored for later validation and execution.
+
+### Validate a workflow draft
+
+Send `POST /api/organizations/{organizationId}/workflow-templates/{templateId}/validate` with a bearer access token and no body. It returns `200` with `valid` and an `issues` array. Each issue includes a code, message, and the relevant `nodeKey` or `edgeKey` when available. Validation leaves the draft editable.
+
+- A draft needs exactly one `START` with no incoming edges, and at least one `END` with no outgoing edges. Each node must be reachable from `START` and able to reach an `END`. Cycles are rejected, even in disconnected parts of the graph.
+- `START` and `TASK` each need one outgoing edge with no condition. A task also needs an eligible assignee.
+- `APPROVAL` needs an eligible approver and one edge per outcome. Set each edge's `condition` to `{"outcome":"APPROVED"}` or `{"outcome":"REJECTED"}`.
+- `DECISION` needs one edge with `{"outcome":"TRUE"}` and one with `{"outcome":"FALSE"}`. For example, use node config `{"field":"request.amount","operator":"GREATER_THAN","value":500}`. Numeric comparisons take numbers. `CONTAINS` takes a string, `IN` takes a nonempty array of scalars, equality takes a scalar, and `IS_EMPTY` and `IS_NOT_EMPTY` omit `value`.
+- An `END` can specify `COMPLETED`, `REJECTED`, or `CANCELLED` in `config.outcome`. The default is `COMPLETED`.
+
+### Publish and inspect workflow versions
+
+Use these routes under `/api/organizations/{organizationId}/workflow-templates/{templateId}`. All require the development profile and the same workflow management permission as draft editing. The POST routes take no body.
+
+| Route | Behavior |
+| --- | --- |
+| `POST /publish` | Revalidates the current draft and publishes its metadata and graph as an immutable snapshot. Returns `200` with `version` and `definition`. An invalid graph returns `422` with validation issues. |
+| `POST /versions/draft` | Copies the latest published graph into a new draft and returns `201`. Copied nodes and edges get fresh IDs and retain their keys. |
+| `GET /versions` | Lists versions newest first, with standard pagination and publication metadata. |
+| `GET /versions/{versionId}` | Returns metadata and the published snapshot for one version. A draft has no snapshot. Use the existing node and edge routes to edit its graph. |
+
+A template stays `PUBLISHED` while a later draft is edited. Publishing with no draft or starting a second draft returns `409`. Metadata changes on a new draft leave earlier snapshots intact. PostgreSQL triggers in migration `V12` protect published version, node, and edge rows from changes.
+
+## Workflow execution
+
+Migration `V13` adds `workflow_instances`, `execution_tokens`, and `tasks`. Each instance holds its launch input and pins the published version. Each execution token tracks a position in that version. Entering a TASK creates one task with the node's assignee and due date. Completing that task saves the output and advances its token in the same transaction. An END finishes the instance with the configured outcome, defaulting to `COMPLETED`.
+
+Use a bearer token in the development profile. Active organization members with `workflow:run` can launch workflows and view instance metadata. Task access is scoped to the assignee and eligible members of an unclaimed team queue. Launch inputs and completion outputs are stored as JSON objects and omitted from the metadata responses.
+
+| Route under `/api/organizations/{organizationId}` | Behavior |
+| --- | --- |
+| `POST /workflow-instances` | Send `templateId`, optional `versionId`, and optional `input`. Returns `201` with the instance and its `Location`. Omit `versionId` to use the latest published version. |
+| `GET /workflow-instances`, `GET /workflow-instances/{instanceId}` | List instances with pagination or read one instance's status, pinned version, and current node. |
+| `GET /tasks/my`, `GET /tasks/{taskId}` | List assigned tasks and eligible unclaimed team work, or read one visible task. |
+| `POST /tasks/{taskId}/claim` | An eligible team member becomes the assignee of an unclaimed task. |
+| `POST /tasks/{taskId}/start` | The assignee moves an assigned task to `IN_PROGRESS`. |
+| `POST /tasks/{taskId}/complete` | The assignee completes an assigned or in-progress task. Optionally send `{"output":{...}}`. Completing a task again returns `409`. |
+
+### Approvals and conditional execution
+
+An `APPROVAL` node creates a task assigned to its configured approver. The same team claim rules apply. Use `POST /tasks/{taskId}/approve` or `POST /tasks/{taskId}/reject` with an optional JSON body such as `{"comment":"Reviewed"}`. The comment is required when the node config sets `requireComment`. A successful action completes the task, records `approvalOutcome` and `decisionComment`, and follows the edge for that outcome. To finish an instance as `REJECTED`, route to an END with that outcome.
+
+`DECISION` nodes run automatically and follow exactly one `TRUE` or `FALSE` edge. A field can refer to launch input (`input.request.amount`, or `request.amount` for short) or the JSON output of a completed task (`tasks.prepare-request.amount`). Approval tasks expose their outcome at `tasks.<nodeKey>.outcome`. Paths traverse object keys. The evaluator uses the documented operator list with typed JSON comparisons and no scripts. A missing field is empty and otherwise makes comparisons false. Numeric comparisons require numbers and text comparisons are case-sensitive.
+
+Task form schemas are stored as definition metadata.
+
+### Parallel branches and joins
+
+Migration `V16` allows multiple tokens per instance. A split requires at least two unconditional edges to distinct targets. The split creates one child token per edge and parks its own token until every child reaches the matching join. The join closes those child tokens and resumes the parent through its single unconditional outgoing edge. Each split owns a distinct join. Nested split/join pairs are supported, and publication rejects paths that merge or end before their matching join.
+
+Instance responses now include `activeTokens`, ordered by node key and token ID. Each entry includes `tokenId`, `nodeId`, `nodeKey`, and `waitingAtJoin`. A running instance with multiple active branches returns null for `currentNodeId` and `currentNodeKey`. Finished instances return an empty `activeTokens` list and the final position of their original token, when available.
+
+Decisions read completed task output from upstream nodes. To use outputs from sibling branches, place the decision after their join. Concurrent branch updates use the instance revision check. If a task action returns a stale-state `409`, refresh the instance and retry the action if it still applies. Execution history records the split and the release of its join.
+
+### Execution reliability
+
+Migration `V15` adds an instance revision, an execution event log, and idempotency receipts. Each command saves its state changes, events, and optional receipt in one database transaction. Task actions and cancellation update the instance only if its revision still matches the one they read. A competing change or duplicate completion without a matching idempotency key returns `409`.
+
+Send an optional `Idempotency-Key` header on launch, claim, start, complete, approve, reject, or cancel. Use 1–128 visible ASCII characters, such as a UUID. A matching retry by the same account in the same organization replays the original response, even if the workflow has moved on. Reusing the key for a different action, resource, or request body returns `409`. Requests that roll back leave the key available for retry.
+
+| Route relative to `/api/organizations/{organizationId}` | Behavior |
+| --- | --- |
+| `GET /workflow-instances/{instanceId}/history` | Returns a paginated, oldest-first history with event type, actor, timestamp, and node or task IDs when applicable. Events are recorded for actions taken after V15 is applied. |
+| `POST /workflow-instances/{instanceId}/cancel` | The starter or a caller with `workflow:manage` can cancel a running instance. Send no body. The response contains the cancelled instance, and its open tasks and tokens are closed in the same transaction. |
+
+If the engine cannot continue because of a workflow problem such as an unavailable assignee, it records `FAILED`, a `failureReason`, and a history event, then closes any open work. A task decision or output accepted before that failure remains recorded. After completing a task, fetch the instance to see its resulting workflow status. Unexpected infrastructure errors roll back the command.
+
+## Frontend development
+
+The React and TypeScript application lives in `frontend/`. Vite serves it locally and builds static assets. React Router owns navigation. TanStack Query manages backend data, including the health check shared by Overview and System status.
+
+Use Node.js 24 and npm. Start Spring Boot on port 8080 using your existing local configuration, then run these commands from the repository root.
+
+```powershell
+Set-Location frontend
+npm.cmd ci
+npm.cmd run dev
+```
+
+Open [FlowPilot locally](http://127.0.0.1:5173). The overview checks `/actuator/health` and offers a retry if the backend is unavailable. Use the Spring Boot `dev` profile for registration, sign-in, and workspace management.
+
+Registration creates an account and returns to sign-in. Access tokens stay in memory. The rotating refresh token is stored in this tab's session storage so a reload can restore the session. Protected requests share one in-flight refresh per tab and retry once on HTTP `401`. Sign-out clears local session data and asks the backend to revoke the refresh session.
+
+`GET /api/organizations` returns the caller's active organizations and effective permissions. The frontend uses those permissions to show organization member and team controls. Server-side authorization still applies to every request. An invitation is recorded for an existing account and appears in that account's organization list after an authorized manager activates it.
+
+### Workflow designer
+
+With `workflow:manage`, open **Workflows**, choose an organization, and create or open a template. Click a node in the palette to add it at the default position or drag it directly onto the React Flow canvas. Connect a source handle to a target handle, or use **Add transition** to choose the endpoints from the properties panel. For decisions and approvals, configure the outcome on each outgoing transition.
+
+Template details, node properties, and transitions save through their individual forms. Dragged node positions stay in the browser until you select **Save layout**. Use **Validate draft** to find problems before publishing. **Publish draft** runs server validation again and creates an immutable version. Open a read-only graph from **Version history**, or use **Create new draft** to edit a copy of the latest published version.
+
+The designer supports the node types currently accepted by Spring Boot, with access scoped to each organization. The BRD also specifies notification nodes, draft duplication, template retirement, and a template visibility field. These require backend functionality beyond the Phase 6C roadmap tasks.
+
+### Workflow runs and My tasks
+
+With `workflow:run`, open **Workflow runs** and select an organization. Choose a published version and optionally enter a JSON input object. The run detail shows the pinned version, active branches, joins waiting for other branches, and a paginated execution timeline. The starter or a workflow manager can cancel a running instance. Runs and task screens refresh every 15 seconds while open.
+
+Open **My tasks** to see your assignments and claimable team tasks. Claim a team task before acting on it, then start it or submit its completion output. Approval tasks offer **Approve** and **Reject**, with a required comment when the workflow specifies one.
+
+`GET /api/organizations/{organizationId}/workflow-launch-options` supplies the published versions available to runners. `GET /api/organizations/{organizationId}/workflow-instances/{instanceId}/definition` supplies the pinned template name and node names used in the progress and timeline views. Both use the existing organization-scoped execution permission.
+
+### SLA monitoring
+
+Set **Due in hours** on a task or approval node. The deadline starts when the runtime creates the task from the pinned workflow version. Optionally add **Reminder hours before due** and an escalation to the organization’s **Owner** or **Admin** role. The escalation delay starts at the deadline, and zero means escalation as soon as the deadline is reached.
+
+The API uses `dueInHours`, `reminderBeforeHours`, and `escalation: {"role":"OWNER","afterOverdueHours":2}` in the node configuration. The deadline is 1–8,760 whole hours. A reminder lead time must fit within the deadline. Escalation delays accept 0–8,760 whole hours.
+
+Migration `V17` stores scheduled and recorded milestones on each task. The scheduler processes up to 200 eligible tasks per check and records reminder, overdue, and escalation events in the execution timeline. It skips reminders once the deadline has passed. Set `flowpilot.sla.check-delay` to change the default 30-second interval or `flowpilot.sla.enabled=false` to disable scheduled checks.
+
+In an organization, **SLA monitoring** lists open deadlines and overdue tasks. **Escalated to my roles** shows open escalations targeted to the signed-in manager’s roles. The dashboard detects overdue work from its due date, even before the next scheduled check. Escalation records the task for role-based review while the current assignee retains responsibility.
+
+### In-app notifications
+
+Open **Notifications** in an organization to view the inbox, filter unread items, or mark an item read or unread. Task assignments and approval requests go to the assignee or eligible team members. Reminders and overdue notices go to the recipients eligible when the check runs. Escalations go to active members with the configured role. Workflow completion and rejection go to the starter.
+
+Migration `V18` creates notifications from new execution events in the same transaction. A unique event-and-recipient constraint prevents duplicate delivery when work is retried. The inbox polls every 15 seconds and offers a manual refresh.
+
+Use `GET /api/organizations/{organizationId}/notifications` with optional `unread`, `page`, and `size` parameters. Use `PUT /api/organizations/{organizationId}/notifications/{notificationId}/read` with `{"read":true}` or `{"read":false}` to update the caller’s own notification.
+
+### Task collaboration
+
+Open a task from **My tasks** or from a task event in the execution timeline. The task page includes **Comments**, **Attachments**, and **Assignment history**. Current assignees, eligible members of an unclaimed task’s team, and workflow managers can access the collaboration record. Workflow managers can reassign open tasks to an active organization user or to a team. A reassignment to a team puts the task back in the claim queue. The deadline remains tied to the original task.
+
+Under `/api/organizations/{organizationId}/tasks/{taskId}`, use `GET /comments`, `GET /attachments`, and `GET /assignment-history` for paginated lists. Post `{"body":"…"}` to `/comments`, upload multipart field `file` to `/attachments`, and download from `/attachments/{attachmentId}`. Send either `userId` or `teamId` to `PUT /assignment`.
+
+Migration `V19` records existing assignments as a baseline and tracks later assignments, claims, and reassignments. For local development, attachments are stored privately in PostgreSQL and downloaded through the authenticated task API. Uploads accept PDF, PNG, JPEG, and UTF-8 text up to 5 MiB. The production object-storage and malware-scanning integrations specified in the BRD are pending.
+
+### Audit history and analytics
+
+Workflow managers can open **Audit history** and **Analytics** inside an organization. Audit search matches event names, actor names, and resource types. Use actor or resource UUIDs to narrow the results. The audit combines execution history with new records for workflow publication, draft creation, membership and role changes, team changes, comments, and uploads. Comment bodies and attachment content stay out of audit records.
+
+Analytics defaults to the last 30 days and supports a date range and workflow filter. The range selects workflows by start time and tasks by creation time. Average completion time uses successfully completed workflows or completed tasks. Success and rejection rates use all finished runs as the denominator. SLA compliance uses completed tasks with deadlines. Open overdue rate uses open tasks with deadlines. A missing denominator leaves the rate undefined.
+
+Bottlenecks rank steps by average completion time within each published version and require at least three completed tasks. Select a step to inspect the slowest runs. Open workload groups tasks by assigned user or unclaimed team and shows current average age and overdue count.
+
+The organization-scoped API provides `GET /audit`, `GET /analytics/overview`, `GET /analytics/workflows/{templateId}`, `GET /analytics/bottlenecks`, `GET /analytics/bottlenecks/{nodeId}/tasks`, and `GET /analytics/assignees`. Use ISO timestamps for `from` (inclusive) and `to` (exclusive). Reports accept a range of up to 366 days.
+
+#### Local PostgreSQL performance baseline
+
+Measured with `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` on PostgreSQL 19 using session-local fixture tables copied from the application schema. The dataset contained 12 organizations, 60,000 runs, 180,000 tasks, and 540,000 execution events. The measured organization had 20,000 runs and 60,000 tasks. The inbox used a 20-row page, and both report queries used a 30-day window. Audit search used the term `completed`. Values are medians of three runs after an initial warm-up. They measure database execution time on one local fixture.
+
+| Query | Before | After |
+| --- | ---: | ---: |
+| My Tasks page | 27.368 ms | 0.377 ms |
+| My Tasks count | 0.553 ms | 0.127 ms |
+| Analytics overview task aggregate | 43.877 ms | 19.304 ms |
+| Audit search page | 105.708 ms | 68.519 ms |
+| Audit search count | 76.580 ms | 68.266 ms |
+
+The inbox reads direct assignments and unclaimed team tasks through their existing indexes, then fetches details for the selected page. Migration V21 adds a task index on organization and creation date for reporting. Audit search filters and pages events before joining actor display names. The fixture returned identical page contents and counts before and after the inbox and audit changes.
+
+The measured reads use set-based JDBC queries. Workflow node and edge lists map scalar JPA rows in pages, so the reviewed list paths have no lazy association load per item. Publication validation still checks configured assignees individually through JDBC. Measure that separately if large workflow definitions become common. A concurrent HTTP load test would be needed to establish application p95 and throughput.
+
+On Windows, if the system Node version is older and your Node installation includes npm, you can run these equivalents from `frontend/` using Node 24 from npm's cache.
+
+```powershell
+$npmCli = Join-Path (Split-Path (Get-Command npm.cmd).Source) 'node_modules/npm/bin/npm-cli.js'
+npm.cmd exec --yes --package=node@24 -- node $npmCli ci
+npm.cmd exec --yes --package=node@24 -- node $npmCli run dev
+```
+
+Vite forwards `/api` and `/actuator` to the backend during development and local preview. To change the backend port, copy [the environment example](frontend/.env.example) to `frontend/.env.local` and set `BACKEND_PROXY_TARGET`. Leave `VITE_API_BASE_URL` blank for same-origin requests. `VITE_` values are included in the browser bundle, so use them only for public configuration.
+
+Use `npm.cmd run build` to type-check and build into `frontend/dist/`. A deployed frontend host needs a route fallback to `index.html` and a backend route for API calls when using the same origin.
