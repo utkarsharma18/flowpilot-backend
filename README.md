@@ -2,7 +2,30 @@
 
 FlowPilot is a portfolio project for building configurable workflows with task assignments, approvals, conditional routing, audit trails, and process analytics. The backend is designed as a modular monolith.
 
-The current backend starts, connects to PostgreSQL, applies its first Flyway migration, and exposes an Actuator health endpoint.
+## Run FlowPilot locally
+
+1. Start the Windows PostgreSQL service `postgresql-x64-19` in **Services** if it is stopped. The local application uses the `flowpilot` database on port `5432`. pgAdmin is optional.
+2. In IntelliJ, open the project with Java 21 and run **FlowpilotBackendApplication**. Keep the `dev` profile and the datasource and JWT environment variables in that local run configuration. Spring Boot applies pending Flyway migrations at startup. [Backend health](http://127.0.0.1:8080/actuator/health) should return `UP`.
+3. Open the standalone FlowPilot frontend checkout in PowerShell. Run the commands below with Node.js 24 installed, or use the Node 24 npm commands in [Frontend development](#frontend-development) if your system Node is older. [Frontend repository](https://github.com/utkarsharma18/flowpilot-frontend)
+
+   ```powershell
+   npm.cmd ci
+   npm.cmd run dev
+   ```
+
+4. Open [FlowPilot](http://127.0.0.1:5173). The overview's **Backend status** card checks the connection through Vite. Use IntelliJ's Stop button and Ctrl+C in the frontend terminal to stop apps started from those windows.
+
+## Walkthrough
+
+FlowPilot turns a repeatable process into a workflow. A **template** defines its steps and routing. A **published version** freezes the definition. A **run** uses one published version and creates **tasks** as execution reaches each human step.
+
+1. **Create a workspace.** Register or sign in, open **Organizations**, and create an organization named `Operations Demo` with slug `operations-demo`. The creator is the owner. To try team assignment later, register another account, invite its email under **Members**, activate the membership, then add it to a team.
+2. **Design a purchase review.** Inside the organization, open **Workflows** and create `Purchase request`. Add **Start**, **Task**, **Approval**, and two **End** nodes. Name the task `Collect receipt` and the approval `Review purchase`. Choose your own user in both assignment forms and save each node. Name the ends `Accepted` and `Declined`, and set the latter's outcome to `REJECTED`.
+3. **Connect and publish.** Link **Start → Collect receipt → Review purchase**. Connect **Review purchase → Accepted** with outcome `APPROVED` and **Review purchase → Declined** with `REJECTED`. Use **Add transition** if you prefer selecting nodes over dragging their handles. Save the layout if you moved nodes. Select **Validate draft**, address any highlighted issues, then **Publish draft**.
+4. **Run the process.** Open **Workflow runs**, select the published version, and launch it with `{"amount":500}` or a blank input. The run shows the current step and its timeline. Open **My tasks**, complete **Collect receipt** with output such as `{"receiptProvided":true}`, then open **Review purchase** and select **Approve** or **Reject**. Open the run again to see the outcome and the full timeline.
+5. **Explore operations.** On a task, open the collaboration tabs to post a comment, attach a file, or view its assignment history. **Notifications** shows new work and run outcomes. **SLA monitoring** shows open deadlines when a task was configured with a due date. **Audit history** lets a workflow manager search activity, and **Analytics** shows durations and outcome rates after runs finish. Bottlenecks appear after at least three completions of the same step in a published version.
+
+For an automation example, add a **Decision** to a later draft with field `input.amount`, operator `GREATER_THAN`, and value `500`. Give its `TRUE` and `FALSE` transitions different next steps. **Create new draft** copies the latest published version, so existing runs remain pinned to the version they started with.
 
 ## Run locally
 
@@ -377,12 +400,11 @@ If the engine cannot continue because of a workflow problem such as an unavailab
 
 ## Frontend development
 
-The React and TypeScript application lives in `frontend/`. Vite serves it locally and builds static assets. React Router owns navigation. TanStack Query manages backend data, including the health check shared by Overview and System status.
+The React and TypeScript application lives in the separate FlowPilot frontend repository. Vite serves it locally and builds static assets. React Router owns navigation. TanStack Query manages backend data, including the health check shared by Overview and System status. [Frontend repository](https://github.com/utkarsharma18/flowpilot-frontend)
 
-Use Node.js 24 and npm. Start Spring Boot on port 8080 using your existing local configuration, then run these commands from the repository root.
+Use Node.js 24 and npm. Start Spring Boot on port 8080 using your existing local configuration, then run these commands from the frontend checkout root.
 
 ```powershell
-Set-Location frontend
 npm.cmd ci
 npm.cmd run dev
 ```
@@ -461,7 +483,7 @@ The inbox reads direct assignments and unclaimed team tasks through their existi
 
 The measured reads use set-based JDBC queries. Workflow node and edge lists map scalar JPA rows in pages, so the reviewed list paths have no lazy association load per item. Publication validation still checks configured assignees individually through JDBC. Measure that separately if large workflow definitions become common. A concurrent HTTP load test would be needed to establish application p95 and throughput.
 
-On Windows, if the system Node version is older and your Node installation includes npm, you can run these equivalents from `frontend/` using Node 24 from npm's cache.
+On Windows, if the system Node version is older and your Node installation includes npm, you can run these equivalents from the frontend checkout root using Node 24 from npm's cache.
 
 ```powershell
 $npmCli = Join-Path (Split-Path (Get-Command npm.cmd).Source) 'node_modules/npm/bin/npm-cli.js'
@@ -469,6 +491,6 @@ npm.cmd exec --yes --package=node@24 -- node $npmCli ci
 npm.cmd exec --yes --package=node@24 -- node $npmCli run dev
 ```
 
-Vite forwards `/api` and `/actuator` to the backend during development and local preview. To change the backend port, copy [the environment example](frontend/.env.example) to `frontend/.env.local` and set `BACKEND_PROXY_TARGET`. Leave `VITE_API_BASE_URL` blank for same-origin requests. `VITE_` values are included in the browser bundle, so use them only for public configuration.
+Vite forwards `/api` and `/actuator` to the backend during development and local preview. To change the backend port, copy `.env.example` to `.env.local` in the frontend checkout and set `BACKEND_PROXY_TARGET`. Leave `VITE_API_BASE_URL` blank for same-origin requests. `VITE_` values are included in the browser bundle, so use them only for public configuration.
 
-Use `npm.cmd run build` to type-check and build into `frontend/dist/`. A deployed frontend host needs a route fallback to `index.html` and a backend route for API calls when using the same origin.
+Use `npm.cmd run build` from the frontend checkout to type-check and build into `dist/`. A deployed frontend host needs a route fallback to `index.html` and a backend route for API calls when using the same origin.
