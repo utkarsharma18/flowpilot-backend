@@ -7,14 +7,14 @@ import org.springframework.stereotype.Component;
 import java.util.UUID;
 
 @Component
-class OrganizationAccess {
+public class OrganizationAccess {
     private final JdbcClient jdbc;
 
     OrganizationAccess(JdbcClient jdbc) {
         this.jdbc = jdbc;
     }
 
-    boolean checkPermission(UUID organizationId, UUID callerId, String permission, boolean writeLock) {
+    public boolean checkPermission(UUID organizationId, UUID callerId, String permission, boolean writeLock) {
         String lock = writeLock ? "FOR UPDATE OF org FOR SHARE OF account" : "FOR SHARE OF org, member, account";
         var membership = jdbc.sql("""
                 SELECT member.id FROM organizations AS org
@@ -40,8 +40,8 @@ class OrganizationAccess {
         return true;
     }
 
-    void grantBuiltInRole(UUID organizationId, UUID membershipId, String role) {
-        jdbc.sql("""
+    int grantBuiltInRole(UUID organizationId, UUID membershipId, String role) {
+        return jdbc.sql("""
                 INSERT INTO membership_roles (organization_id, membership_id, role_id)
                 SELECT organization_id, :member, id FROM roles WHERE organization_id = :org AND code = :role
                 ON CONFLICT DO NOTHING

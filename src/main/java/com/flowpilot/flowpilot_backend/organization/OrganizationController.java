@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -59,6 +60,12 @@ class OrganizationController {
         CreateOrganizationRequest {
             name = name == null ? null : name.strip();
         }
+    }
+
+    @GetMapping("/api/organizations")
+    public List<OrganizationService.OrganizationMembership> listOrganizations(
+            @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        return organizations.listForAccount(accountId(jwt));
     }
 
     @GetMapping("/api/organizations/{id}")

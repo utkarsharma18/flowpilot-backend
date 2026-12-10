@@ -1,5 +1,6 @@
 package com.flowpilot.flowpilot_backend.organization;
 
+import com.flowpilot.flowpilot_backend.reporting.AuditLog;
 import com.flowpilot.flowpilot_backend.web.RequiresCurrentAccount;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -15,10 +16,12 @@ import java.util.UUID;
 @RequiresCurrentAccount
 class TeamService {
     private final JdbcClient jdbc;
+    private final AuditLog audit;
     private final OrganizationAccess access;
 
-    TeamService(JdbcClient jdbc, OrganizationAccess access) {
+    TeamService(JdbcClient jdbc, OrganizationAccess access, AuditLog audit) {
         this.jdbc = jdbc;
+        this.audit = audit;
         this.access = access;
     }
 
@@ -40,13 +43,15 @@ class TeamService {
     @Transactional
     public Team create(UUID organizationId, UUID accountId, String name, String description) {
         requireCreator(organizationId, accountId);
-        return jdbc.sql("""
+        var changed = jdbc.sql("""
                 INSERT INTO teams (id, organization_id, name, description) VALUES (:id, :org, :name, :description)
                 ON CONFLICT (organization_id, lower(name)) DO NOTHING
                 RETURNING id, organization_id, name, description
                 """).param("id", UUID.randomUUID()).param("org", organizationId).param("name", name)
                 .param("description", description).query(TeamService::readTeam).optional()
                 .orElseThrow(DuplicateTeamNameException::new);
+        audit.append(organizationId, accountId, "TEAM_CREATED", "TEAM", changed.id());
+        return changed;
     }
 
     @Transactional
@@ -55,7 +60,7 @@ class TeamService {
         var existing = findTeam(organizationId, teamId);
         String updatedName = name == null ? existing.name() : name;
         String updatedDescription = description == null ? existing.description() : description;
-        return jdbc.sql("""
+        var changed = jdbc.sql("""
                 UPDATE teams SET name = :name, description = :description, updated_at = CURRENT_TIMESTAMP
                 WHERE id = :id AND organization_id = :org AND NOT EXISTS (
                     SELECT 1 FROM teams AS other WHERE other.organization_id = :org
@@ -65,6 +70,8 @@ class TeamService {
                 """).param("id", teamId).param("org", organizationId).param("name", updatedName)
                 .param("description", updatedDescription).query(TeamService::readTeam).optional()
                 .orElseThrow(DuplicateTeamNameException::new);
+        audit.append(organizationId, accountId, "TEAM_UPDATED", "TEAM", changed.id());
+        return changed;
     }
 
     @Transactional
@@ -81,10 +88,11 @@ class TeamService {
                 WHERE tm.organization_id = :org AND tm.team_id = :team
                   AND membership.status = 'ACTIVE' AND account.status = 'ACTIVE'
                 """;
-        var items = jdbc.sql("SELECT tm.user_id, tm.joined_at " + activeMembers
+        var items = jdbc.sql("SELECT tm.user_id, tm.joined_at, account.full_name " + activeMembers
                         + " ORDER BY tm.joined_at DESC, tm.user_id LIMIT :size OFFSET :offset")
                 .param("org", organizationId).param("team", teamId).param("size", size)
-                .param("offset", (long) page * size).query(TeamService::readTeamMember).list();
+                .param("offset", (long) page * size).query((row, index) -> new ListedTeamMember(row.getObject("user_id", UUID.class),
+                        row.getObject("joined_at", OffsetDateTime.class), row.getString("full_name"))).list();
         long total = jdbc.sql("SELECT count(*) " + activeMembers).param("org", organizationId)
                 .param("team", teamId).query(Long.class).single();
         return new TeamMemberPage(items, page, size, total, Math.ceilDiv(total, size));
@@ -101,19 +109,24 @@ class TeamService {
                 FOR SHARE OF member, account
                 """).param("org", organizationId).param("user", userId).query(UUID.class).optional()
                 .orElseThrow(() -> new TeamNotFoundException("An active organization member could not be found."));
-        return jdbc.sql("""
+        var changed = jdbc.sql("""
                 INSERT INTO team_members (organization_id, team_id, user_id) VALUES (:org, :team, :user)
                 ON CONFLICT (team_id, user_id) DO NOTHING RETURNING user_id, joined_at
                 """).param("org", organizationId).param("team", teamId).param("user", userId)
                 .query(TeamService::readTeamMember).optional().orElseThrow(DuplicateTeamMemberException::new);
+        audit.append(organizationId, accountId, "TEAM_MEMBER_ADDED", "TEAM", teamId);
+        return changed;
     }
 
     @Transactional
     public void removeMember(UUID organizationId, UUID accountId, UUID teamId, UUID userId) {
         requireCreator(organizationId, accountId);
         findTeam(organizationId, teamId);
-        jdbc.sql("DELETE FROM team_members WHERE organization_id = :org AND team_id = :team AND user_id = :user")
+        int removed = jdbc.sql("DELETE FROM team_members WHERE organization_id = :org AND team_id = :team AND user_id = :user")
                 .param("org", organizationId).param("team", teamId).param("user", userId).update();
+        if (removed > 0) {
+            audit.append(organizationId, accountId, "TEAM_MEMBER_REMOVED", "TEAM", teamId);
+        }
     }
 
     private Team findTeam(UUID organizationId, UUID teamId) {
@@ -147,7 +160,10 @@ class TeamService {
     record TeamMember(UUID userId, OffsetDateTime joinedAt) {
     }
 
-    record TeamMemberPage(List<TeamMember> items, int page, int size, long totalElements, long totalPages) {
+    record ListedTeamMember(UUID userId, OffsetDateTime joinedAt, String fullName) {
+    }
+
+    record TeamMemberPage(List<ListedTeamMember> items, int page, int size, long totalElements, long totalPages) {
     }
 
     static class TeamNotFoundException extends RuntimeException {
