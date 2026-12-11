@@ -25,6 +25,12 @@ class ExecutionCommands {
     @Transactional
     public <T> T run(UUID org, UUID accountId, String key, String command, Object request,
                      Class<T> responseType, Supplier<T> operation) {
+        return run(org, accountId, key, command, request, responseType, operation, () -> {});
+    }
+
+    @Transactional
+    public <T> T run(UUID org, UUID accountId, String key, String command, Object request,
+                     Class<T> responseType, Supplier<T> operation, Runnable authorizeReplay) {
         if (key == null) {
             return operation.get();
         }
@@ -42,6 +48,7 @@ class ExecutionCommands {
                     """, org, accountId, key).param("command", command).param("body", body).query(String.class)
                     .optional().orElseThrow(() -> new WorkflowExecutionService.Conflict(
                             "This idempotency key was already used for a different request."));
+            authorizeReplay.run();
             return json.readValue(previous, responseType);
         }
         T result = operation.get();

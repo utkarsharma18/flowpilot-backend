@@ -376,14 +376,26 @@ class WorkflowExecutionService {
     @Transactional
     public Instance cancel(UUID organizationId, UUID accountId, UUID instanceId) {
         requireAccess(organizationId, accountId);
+        var instance = requireCancellationAccess(organizationId, accountId, instanceId);
+        reserveRevision(organizationId, instanceId, instance.revision());
+        stop(organizationId, instanceId, accountId, "CANCELLED", null);
+        return findInstance(organizationId, instanceId);
+    }
+
+    Instance requireCancellationAccess(UUID organizationId, UUID accountId, UUID instanceId) {
         var instance = findInstance(organizationId, instanceId);
         if (!instance.startedBy().equals(accountId)
                 && !access.checkPermission(organizationId, accountId, "workflow:manage", false)) {
             throw new NotFound();
         }
-        reserveRevision(organizationId, instanceId, instance.revision());
-        stop(organizationId, instanceId, accountId, "CANCELLED", null);
-        return findInstance(organizationId, instanceId);
+        return instance;
+    }
+
+    void requireTaskReplayAccess(UUID organizationId, UUID accountId, UUID taskId) {
+        var task = findTask(organizationId, accountId, taskId).task();
+        if (!accountId.equals(task.assigneeUserId())) {
+            throw new NotFound();
+        }
     }
 
     @Transactional

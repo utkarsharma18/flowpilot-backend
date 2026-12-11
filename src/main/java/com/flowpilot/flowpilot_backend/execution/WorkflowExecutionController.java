@@ -138,7 +138,8 @@ class WorkflowExecutionController {
             @RequestHeader(name = "Idempotency-Key", required = false) @Pattern(regexp = "[!-~]{1,128}") String key) {
         UUID actor = accountId(jwt);
         return commands.run(organizationId, actor, key, "cancel:" + instanceId, null,
-                WorkflowExecutionService.Instance.class, () -> execution.cancel(organizationId, actor, instanceId));
+                WorkflowExecutionService.Instance.class, () -> execution.cancel(organizationId, actor, instanceId),
+                () -> execution.requireCancellationAccess(organizationId, actor, instanceId));
     }
 
     @GetMapping("/tasks/my")
@@ -161,7 +162,8 @@ class WorkflowExecutionController {
             @RequestHeader(name = "Idempotency-Key", required = false) @Pattern(regexp = "[!-~]{1,128}") String key) {
         UUID actor = accountId(jwt);
         return commands.run(organizationId, actor, key, "claim:" + taskId, null,
-                WorkflowExecutionService.Task.class, () -> execution.claimTask(organizationId, actor, taskId));
+                WorkflowExecutionService.Task.class, () -> execution.claimTask(organizationId, actor, taskId),
+                () -> execution.requireTaskReplayAccess(organizationId, actor, taskId));
     }
 
     @PostMapping("/tasks/{taskId}/start")
@@ -170,7 +172,8 @@ class WorkflowExecutionController {
             @RequestHeader(name = "Idempotency-Key", required = false) @Pattern(regexp = "[!-~]{1,128}") String key) {
         UUID actor = accountId(jwt);
         return commands.run(organizationId, actor, key, "start:" + taskId, null,
-                WorkflowExecutionService.Task.class, () -> execution.startTask(organizationId, actor, taskId));
+                WorkflowExecutionService.Task.class, () -> execution.startTask(organizationId, actor, taskId),
+                () -> execution.requireTaskReplayAccess(organizationId, actor, taskId));
     }
 
     @PostMapping("/tasks/{taskId}/complete")
@@ -181,7 +184,8 @@ class WorkflowExecutionController {
         UUID actor = accountId(jwt);
         Map<String, Object> output = request == null || request.output() == null ? Map.of() : request.output();
         return commands.run(organizationId, actor, key, "complete:" + taskId, new Completion(output),
-                WorkflowExecutionService.Task.class, () -> execution.completeTask(organizationId, actor, taskId, output));
+                WorkflowExecutionService.Task.class, () -> execution.completeTask(organizationId, actor, taskId, output),
+                () -> execution.requireTaskReplayAccess(organizationId, actor, taskId));
     }
 
     @PostMapping("/tasks/{taskId}/approve")
@@ -193,7 +197,8 @@ class WorkflowExecutionController {
         String comment = request == null || request.comment() == null ? null : request.comment().strip();
         return commands.run(organizationId, actor, key, "approve:" + taskId, new Decision(comment),
                 WorkflowExecutionService.Task.class, () -> execution.decideTask(organizationId, actor, taskId,
-                        WorkflowExecutionService.ApprovalOutcome.APPROVED, comment));
+                        WorkflowExecutionService.ApprovalOutcome.APPROVED, comment),
+                () -> execution.requireTaskReplayAccess(organizationId, actor, taskId));
     }
 
     @PostMapping("/tasks/{taskId}/reject")
@@ -205,7 +210,8 @@ class WorkflowExecutionController {
         String comment = request == null || request.comment() == null ? null : request.comment().strip();
         return commands.run(organizationId, actor, key, "reject:" + taskId, new Decision(comment),
                 WorkflowExecutionService.Task.class, () -> execution.decideTask(organizationId, actor, taskId,
-                        WorkflowExecutionService.ApprovalOutcome.REJECTED, comment));
+                        WorkflowExecutionService.ApprovalOutcome.REJECTED, comment),
+                () -> execution.requireTaskReplayAccess(organizationId, actor, taskId));
     }
 
     @GetMapping("/tasks/{taskId}/comments")
