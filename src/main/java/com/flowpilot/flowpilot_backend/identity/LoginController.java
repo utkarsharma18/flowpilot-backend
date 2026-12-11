@@ -1,5 +1,6 @@
 package com.flowpilot.flowpilot_backend.identity;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
@@ -19,21 +20,27 @@ import org.springframework.web.server.ResponseStatusException;
 class LoginController {
     private final LoginService login;
     private final RefreshSessionService sessions;
+    private final AuthRateLimiter rateLimiter;
 
-    LoginController(LoginService login, RefreshSessionService sessions) {
+    LoginController(LoginService login, RefreshSessionService sessions, AuthRateLimiter rateLimiter) {
         this.login = login;
         this.sessions = sessions;
+        this.rateLimiter = rateLimiter;
     }
 
     @PostMapping("/api/auth/login")
-    public ResponseEntity<RefreshSessionService.TokenResponse> login(@Valid @RequestBody LoginRequest request) {
+    public ResponseEntity<RefreshSessionService.TokenResponse> login(@Valid @RequestBody LoginRequest request,
+                                                                    HttpServletRequest http) {
+        rateLimiter.check(AuthRateLimiter.Action.LOGIN, http.getRemoteAddr());
         var userId = login.authenticate(request.email(), request.password())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid email or password."));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(sessions.start(userId));
     }
 
     @PostMapping("/api/auth/refresh")
-    public ResponseEntity<RefreshSessionService.TokenResponse> refresh(@Valid @RequestBody RefreshRequest request) {
+    public ResponseEntity<RefreshSessionService.TokenResponse> refresh(@Valid @RequestBody RefreshRequest request,
+                                                                      HttpServletRequest http) {
+        rateLimiter.check(AuthRateLimiter.Action.REFRESH, http.getRemoteAddr());
         var response = sessions.rotate(request.refreshToken())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid refresh token."));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(response);

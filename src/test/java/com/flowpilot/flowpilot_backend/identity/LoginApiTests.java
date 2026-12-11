@@ -63,6 +63,27 @@ class LoginApiTests extends DevApiTestSupport {
     @Autowired
     private AccessTokenService accessTokens;
 
+    @Autowired
+    private AuthRateLimiter rateLimiter;
+
+    @Test
+    void loginThrottleReturnsRetryAfterWithoutChangingOtherClients() throws Exception {
+        String address = "192.0.2.10";
+        for (int request = 0; request < 60; request++) {
+            rateLimiter.check(AuthRateLimiter.Action.LOGIN, address);
+        }
+        String credentials = "{\"email\":\"missing@example.test\",\"password\":\"example password\"}";
+        mvc.perform(post("/api/auth/login").with(request -> {
+                    request.setRemoteAddr(address);
+                    return request;
+                }).contentType(MediaType.APPLICATION_JSON).content(credentials))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().exists(HttpHeaders.RETRY_AFTER))
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"));
+        mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(credentials))
+                .andExpect(status().isUnauthorized());
+    }
+
     @Test
     void registeredUserCanLogInReadTheirProfileRefreshAndLogOut() throws Exception {
         String email = "journey-" + UUID.randomUUID() + "@example.test";
