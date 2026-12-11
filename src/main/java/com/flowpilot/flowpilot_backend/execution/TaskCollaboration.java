@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -26,11 +27,14 @@ class TaskCollaboration {
     private final JdbcClient jdbc;
     private final WorkflowExecutionService execution;
     private final AuditLog audit;
+    private final Optional<AttachmentScanner> scanner;
 
-    TaskCollaboration(JdbcClient jdbc, WorkflowExecutionService execution, AuditLog audit) {
+    TaskCollaboration(JdbcClient jdbc, WorkflowExecutionService execution, AuditLog audit,
+                      Optional<AttachmentScanner> scanner) {
         this.jdbc = jdbc;
         this.execution = execution;
         this.audit = audit;
+        this.scanner = scanner;
     }
 
     @Transactional
@@ -78,8 +82,17 @@ class TaskCollaboration {
         if (name == null || !name.matches("[\\p{L}\\p{N}][\\p{L}\\p{N} ._()-]{0,254}") || name.endsWith(".")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Use a filename with letters, numbers, spaces, dots, underscores, hyphens or parentheses.");
         }
-        byte[] bytes = file.getBytes();
+        byte[] bytes;
+        try (var stream = file.getInputStream()) {
+            bytes = stream.readNBytes(MAX_BYTES + 1);
+        }
+        if (bytes.length == 0 || bytes.length > MAX_BYTES) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a file between 1 byte and 5 MiB.");
+        }
         String type = allowedType(name, bytes);
+        if (scanner.isPresent()) {
+            scan(scanner.orElseThrow(), bytes);
+        }
         scoped("""
                 INSERT INTO task_attachments (id, organization_id, task_id, uploader_id, filename, content_type, content)
                 VALUES (:id, :org, :task, :actor, :name, :type, :content)
@@ -118,6 +131,18 @@ class TaskCollaboration {
 
     private JdbcClient.StatementSpec scoped(String sql, UUID org, UUID task) {
         return jdbc.sql(sql).param("org", org).param("task", task);
+    }
+
+    private void scan(AttachmentScanner adapter, byte[] bytes) {
+        boolean clean;
+        try {
+            clean = adapter.isClean(ByteBuffer.wrap(bytes).asReadOnlyBuffer());
+        } catch (IOException failure) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Attachment scanning is temporarily unavailable.");
+        }
+        if (!clean) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "The attachment did not pass the safety scan.");
+        }
     }
 
     private String allowedType(String filename, byte[] bytes) {
