@@ -65,6 +65,19 @@ class WorkflowDefinitionPersistenceTests {
     }
 
     @Test
+    void rejectsAnInstanceWhoseTemplateBelongsToAnotherOrganization() {
+        UUID version = insertDraft(1);
+        UUID otherOrg = UUID.randomUUID();
+        jdbc.update("INSERT INTO organizations (id, name, slug) VALUES (?, ?, ?)",
+                otherOrg, "Other Org", "workflow-" + otherOrg);
+        assertThatThrownBy(() -> jdbc.update("""
+                INSERT INTO workflow_instances (id, organization_id, template_id, template_version_id, started_by)
+                VALUES (?, ?, ?, ?, ?)
+                """, UUID.randomUUID(), otherOrg, templateId, version, accountId))
+                .isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
     void allowsOnlyOneDraftPerTemplate() {
         insertDraft(1);
 

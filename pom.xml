@@ -156,4 +156,33 @@
 		</plugins>
 	</build>
 
+	<profiles>
+		<profile>
+			<id>postgres-testcontainers</id>
+			<dependencies>
+				<dependency>
+					<groupId>org.testcontainers</groupId>
+					<artifactId>testcontainers-postgresql</artifactId>
+					<scope>test</scope>
+				</dependency>
+			</dependencies>
+			<build>
+				<plugins>
+					<plugin>
+						<groupId>org.apache.maven.plugins</groupId>
+						<artifactId>maven-surefire-plugin</artifactId>
+						<configuration>
+							<systemPropertyVariables>
+								<flowpilot.integration-tests>true</flowpilot.integration-tests>
+								<spring.datasource.url>jdbc:tc:postgresql:18-alpine:///flowpilot?TC_DAEMON=true</spring.datasource.url>
+								<spring.datasource.driver-class-name>org.testcontainers.jdbc.ContainerDatabaseDriver</spring.datasource.driver-class-name>
+								<spring.datasource.username>test</spring.datasource.username>
+								<spring.datasource.password>test</spring.datasource.password>
+							</systemPropertyVariables>
+						</configuration>
+					</plugin>
+				</plugins>
+			</build>
+		</profile>
+	</profiles>
 </project>
