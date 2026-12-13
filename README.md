@@ -54,6 +54,27 @@ Flyway applies scripts from `src/main/resources/db/migration` at startup. The fi
 
 Set the active profile in the environment that launches the app. With no active profile, Spring Boot uses the shared settings.
 
+## Run the full stack with Docker
+
+Keep `flowpilot-backend` and `flowpilot-frontend` next to each other. Start Docker Desktop in Linux-container mode, then run the commands below from the backend checkout in PowerShell. The first block creates an ignored `.env` file if you do not already have one.
+
+```powershell
+if (!(Test-Path -LiteralPath .env)) {
+    $jwtKey = New-Object byte[] 32
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($jwtKey) } finally { $rng.Dispose() }
+    @(
+        "FLOWPILOT_DB_PASSWORD=$([Guid]::NewGuid().ToString('N'))"
+        "FLOWPILOT_JWT_SECRET=$([Convert]::ToBase64String($jwtKey))"
+    ) | Set-Content -LiteralPath .env -Encoding ascii
+}
+docker compose up --build --detach --wait
+```
+
+Open [FlowPilot](http://127.0.0.1:8081) and register an account. This local stack enables the development authentication profile. Only Nginx publishes a host port, and it binds to loopback. Nginx forwards `/api` and `/actuator` to Spring Boot on the Compose network. Spring Boot connects to the `db` service and applies Flyway migrations.
+
+Use `docker compose ps` to check service health, `docker compose logs -f` to follow startup, and `docker compose down` to stop the stack. The named volume preserves its PostgreSQL data across stops and recreations. This stack has its own database and starts without the accounts or workflows from your local PostgreSQL installation. Keep the original generated database password for that volume. Use `.env.example` for the supported path and port overrides.
+
 ## Verify startup
 
 Open `http://localhost:8080/actuator/health`. A healthy run returns HTTP `200` with `"status": "UP"`.
@@ -68,9 +89,13 @@ In development, send `POST /api/organizations` with a bearer access token and JS
 
 ## Backend tests
 
+GitHub Actions runs the backend verification suite with Testcontainers and builds the Docker image on pull requests and pushes to `main`. The [Azure deployment design](docs/azure-deployment.md) records the hosted topology and production prerequisites.
+
 Run `./mvnw.cmd test` from PowerShell or `sh ./mvnw test` from a Unix shell. The default run includes a focused Spring MVC test for the validation error response and requires no database. Use plain JUnit tests for business rules that can be exercised without Spring.
 
-To include the PostgreSQL integration tests, point the three datasource environment variables at a disposable PostgreSQL test database and add `-Dflowpilot.integration-tests=true` to the Maven test command. In PowerShell, quote the argument as `"-Dflowpilot.integration-tests=true"`. The tests check Flyway's migration history and exercise the organization lookup through Spring MVC and PostgreSQL. The successful lookup test inserts a demo organization inside a transaction that rolls back after the test.
+With Docker running, use `./mvnw.cmd -Ppostgres-testcontainers test` in PowerShell or `sh ./mvnw -Ppostgres-testcontainers test` on Unix. The profile runs Flyway and the PostgreSQL integration suite against a disposable PostgreSQL 18 container. Spring test contexts share the container for the Maven test run.
+
+To run the same integration suite against an existing disposable PostgreSQL test database, point the three datasource environment variables at it and add `-Dflowpilot.integration-tests=true` to the Maven test command. In PowerShell, quote that argument as `"-Dflowpilot.integration-tests=true"`. The suite covers persistence, workflow execution, authorization, and tenant isolation.
 
 ## Application logging
 
