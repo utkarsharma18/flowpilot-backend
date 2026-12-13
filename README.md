@@ -1,6 +1,14 @@
-# FlowPilot Backend
+# FlowPilot
 
 FlowPilot is a portfolio project for building configurable workflows with task assignments, approvals, conditional routing, audit trails, and process analytics. The backend is designed as a modular monolith.
+
+| Review the project | Start here |
+| --- | --- |
+| Run the app | [Docker Compose setup](#run-the-full-stack-with-docker) |
+| Try the workflows | [Sample templates and demo walkthrough](docs/demo.md) |
+| Understand the design | [Architecture, ER diagram, and execution engine](docs/architecture.md) |
+| Integrate with the backend | [API quick reference](docs/api.md) |
+| Review the implementation | [Frontend repository](https://github.com/utkarsharma18/flowpilot-frontend) · [Backend CI](https://github.com/utkarsharma18/flowpilot-backend/actions/workflows/ci.yml) · [Frontend CI](https://github.com/utkarsharma18/flowpilot-frontend/actions/workflows/ci.yml) |
 
 ## Run FlowPilot locally
 
@@ -414,7 +422,7 @@ Decisions read completed task output from upstream nodes. To use outputs from si
 
 Migration `V15` adds an instance revision, an execution event log, and idempotency receipts. Each command saves its state changes, events, and optional receipt in one database transaction. Task actions and cancellation update the instance only if its revision still matches the one they read. A competing change or duplicate completion without a matching idempotency key returns `409`.
 
-Send an optional `Idempotency-Key` header on launch, claim, start, complete, approve, reject, or cancel. Use 1–128 visible ASCII characters, such as a UUID. A matching retry by the same account in the same organization replays the original response, even if the workflow has moved on. Reusing the key for a different action, resource, or request body returns `409`. Requests that roll back leave the key available for retry.
+Send an optional `Idempotency-Key` header on launch, claim, start, complete, approve, reject, or cancel. Use 1–128 visible ASCII characters, such as a UUID. A matching retry by the same account in the same organization replays the original response when the caller still has the required access. Cached task actions require current assignment, and cancellation retries recheck permission. Reusing the key for a different action, resource, or request body returns `409`. Requests that roll back leave the key available for retry.
 
 | Route relative to `/api/organizations/{organizationId}` | Behavior |
 | --- | --- |

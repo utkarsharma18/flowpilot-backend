@@ -1,0 +1,116 @@
+{
+  "name": "Purchase approval",
+  "nodes": [
+    {
+      "nodeKey": "start",
+      "nodeType": "START",
+      "name": "Start",
+      "positionX": 0,
+      "positionY": 120,
+      "config": {}
+    },
+    {
+      "nodeKey": "receipt",
+      "nodeType": "TASK",
+      "name": "Collect receipt",
+      "positionX": 220,
+      "positionY": 120,
+      "config": {
+        "assignee": {
+          "type": "USER",
+          "id": "$OWNER_ID"
+        },
+        "instructions": "Attach or record the purchase receipt.",
+        "dueInHours": 24
+      }
+    },
+    {
+      "nodeKey": "high-value",
+      "nodeType": "DECISION",
+      "name": "Over 500?",
+      "positionX": 440,
+      "positionY": 120,
+      "config": {
+        "field": "input.amount",
+        "operator": "GREATER_THAN",
+        "value": 500
+      }
+    },
+    {
+      "nodeKey": "review",
+      "nodeType": "APPROVAL",
+      "name": "Review purchase",
+      "positionX": 660,
+      "positionY": 30,
+      "config": {
+        "approver": {
+          "type": "USER",
+          "id": "$OWNER_ID"
+        },
+        "requireComment": true
+      }
+    },
+    {
+      "nodeKey": "accepted",
+      "nodeType": "END",
+      "name": "Accepted",
+      "positionX": 880,
+      "positionY": 140,
+      "config": {}
+    },
+    {
+      "nodeKey": "declined",
+      "nodeType": "END",
+      "name": "Declined",
+      "positionX": 880,
+      "positionY": -20,
+      "config": {
+        "outcome": "REJECTED"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "edgeKey": "start-receipt",
+      "source": "start",
+      "target": "receipt"
+    },
+    {
+      "edgeKey": "receipt-high-value",
+      "source": "receipt",
+      "target": "high-value"
+    },
+    {
+      "edgeKey": "high-value-review",
+      "source": "high-value",
+      "target": "review",
+      "condition": {
+        "outcome": "TRUE"
+      }
+    },
+    {
+      "edgeKey": "high-value-accepted",
+      "source": "high-value",
+      "target": "accepted",
+      "condition": {
+        "outcome": "FALSE"
+      }
+    },
+    {
+      "edgeKey": "review-accepted",
+      "source": "review",
+      "target": "accepted",
+      "condition": {
+        "outcome": "APPROVED"
+      }
+    },
+    {
+      "edgeKey": "review-declined",
+      "source": "review",
+      "target": "declined",
+      "condition": {
+        "outcome": "REJECTED"
+      }
+    }
+  ]
+}

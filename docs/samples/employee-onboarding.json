@@ -1,0 +1,101 @@
+{
+  "name": "Employee onboarding",
+  "nodes": [
+    {
+      "nodeKey": "start",
+      "nodeType": "START",
+      "name": "Start",
+      "positionX": 0,
+      "positionY": 100,
+      "config": {}
+    },
+    {
+      "nodeKey": "split",
+      "nodeType": "PARALLEL_SPLIT",
+      "name": "Start onboarding",
+      "positionX": 200,
+      "positionY": 100,
+      "config": {
+        "joinNodeKey": "join"
+      }
+    },
+    {
+      "nodeKey": "equipment",
+      "nodeType": "TASK",
+      "name": "Prepare equipment",
+      "positionX": 420,
+      "positionY": 15,
+      "config": {
+        "assignee": {
+          "type": "USER",
+          "id": "$OWNER_ID"
+        },
+        "instructions": "Record laptop and accessory readiness.",
+        "dueInHours": 24
+      }
+    },
+    {
+      "nodeKey": "access",
+      "nodeType": "TASK",
+      "name": "Set up access",
+      "positionX": 420,
+      "positionY": 190,
+      "config": {
+        "assignee": {
+          "type": "USER",
+          "id": "$OWNER_ID"
+        },
+        "instructions": "Record account and access readiness.",
+        "dueInHours": 24
+      }
+    },
+    {
+      "nodeKey": "join",
+      "nodeType": "PARALLEL_JOIN",
+      "name": "Both tasks ready",
+      "positionX": 660,
+      "positionY": 100,
+      "config": {}
+    },
+    {
+      "nodeKey": "end",
+      "nodeType": "END",
+      "name": "Onboarding ready",
+      "positionX": 880,
+      "positionY": 100,
+      "config": {}
+    }
+  ],
+  "edges": [
+    {
+      "edgeKey": "start-split",
+      "source": "start",
+      "target": "split"
+    },
+    {
+      "edgeKey": "split-equipment",
+      "source": "split",
+      "target": "equipment"
+    },
+    {
+      "edgeKey": "split-access",
+      "source": "split",
+      "target": "access"
+    },
+    {
+      "edgeKey": "equipment-join",
+      "source": "equipment",
+      "target": "join"
+    },
+    {
+      "edgeKey": "access-join",
+      "source": "access",
+      "target": "join"
+    },
+    {
+      "edgeKey": "join-end",
+      "source": "join",
+      "target": "end"
+    }
+  ]
+}
